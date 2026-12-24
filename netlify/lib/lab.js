@@ -444,6 +444,8 @@ function stepAdapt(st, id, P, cfg, sym, g, v, specs, asset, vh = []) {
   let unit = P.riskAtr * (mode.slMul || 1) * A;
   if (spr) { if (P.sprWiden > 0) unit = Math.max(unit, spr / P.sprWiden); if (P.sprMaxR > 0 && spr / unit > P.sprMaxR) { why(`spread ${(spr / unit * 100).toFixed(0)}% dari SL melebihi ${Math.round(P.sprMaxR * 100)}%`); return; } }
   if (P.patternGate && !patternOk(v, D, P.patternWin || 3)) { why(`belum ada pola candlestick ${D === 'BUY' ? 'bullish' : 'bearish'} (filter tambahan)`); return; }
+  if (P.h1OkRange) { const v2 = g.h ? g.h.ok : null; if (v2 == null || v2 < P.h1OkRange[0] || v2 > P.h1OkRange[1]) { why('h1_ok di luar rentang (filter perbaikan WR)'); return; } }
+  if (P.m15OkRange) { const v2 = g.m ? g.m.ok : null; if (v2 == null || v2 < P.m15OkRange[0] || v2 > P.m15OkRange[1]) { why('m15_ok di luar rentang (filter perbaikan WR)'); return; } }
   const buy = D === 'BUY', sl0 = +(buy ? price - unit : price + unit).toFixed(d), tp0 = mode.tpR > 0 ? +(buy ? price + mode.tpR * unit : price - mode.tpR * unit).toFixed(d) : null, w = +((mode.sizeMul || 1) * ((P.sesSize || {})[ses] || 1)).toFixed(2);
   st.open[id].push({ s: sym, a: asset, dir: D, entry: price, sl: sl0, sl0, tp: tp0, tOpen: Date.now(), t0: lastT, lastT, bars: 0, cost: costOf(specs, sym, unit, cfg.costR), hOk: g.h ? g.h.ok : null, mOk: g.m ? g.m.ok : null, be: false, atr: A, hard: true, sig: 'adaptif', prm: { exit: mode.exit, trail: mode.trail, trailAt: mode.trailAt, beR: mode.beR, early: mode.early }, reg, ses, vx: vx != null ? +vx.toFixed(2) : null, w });
   ev(st, id, `${sym} ADAPTIF → ${D} @${price} SL ${sl0}${tp0 != null ? ' TP ' + tp0 : ''}${w !== 1 ? ' ukuran ' + w + 'x' : ''} [${reg}/${ses}, vx ${vx != null ? vx.toFixed(2) : '–'}]`);
@@ -460,7 +462,7 @@ function crossReg(bars, pFast, pSlow) {
   const c = bars.map(b => b.c), mf = core.ema(c, pFast), ms = core.ema(c, pSlow), n = mf.length;
   return { fast: mf[n - 1], slow: ms[n - 1], golden: mf[n - 1] > ms[n - 1] };
 }
-function tfBarsOf(tf, v, vh, h4, m30) { return tf === 'h4' ? h4 : tf === 'h1' ? vh : tf === 'm30' ? m30 : v; } // m30 diturunkan dari M15 (2 candle digabung); M5 asli belum tersedia di jalur data ini
+function tfBarsOf(tf, v, vh, h4, m30, m5) { return tf === 'h4' ? h4 : tf === 'h1' ? vh : tf === 'm30' ? m30 : tf === 'm5' ? m5 : v; } // m30 diturunkan dari M15 (2 candle digabung); m5 asli diambil terpisah (lihat defaultLoader)
 
 // ---------- Pola Candlestick (acuan: Majed Alamri "Candlestick Patterns from A-Z" & Candlestick Trade Indonesia "Analisa Forex dengan Candlestick Pattern") ----------
 // Aturan numerik mengikuti syarat yang dijelaskan di kedua referensi itu (rasio shadow/body, posisi open-close, perlu konteks tren sebelumnya).
@@ -509,16 +511,17 @@ function patternOk(bars, dir, win) {
 // ---------- Evaluasi STATELESS syarat varian MACD (+pola adaptif) untuk dashboard ----------
 // Urutan dan angka identik dengan stepMacd, supaya kartu dashboard menampilkan syarat yang sama persis dengan yang dipakai Lab/eksekusi.
 // v = candle M15 tertutup, vh = candle H1. Mengembalikan daftar syarat H1 (tren & rezim) dan M15 (pemicu), rencana, dan putusan.
-function evalMacd(P, sym, v, vh, specs, cfg) {
+function evalMacd(P, sym, v, vh, specs, cfg, v5) {
   cfg = cfg || {}; const f = x => (x == null ? null : x);
   const out = { name: P.name, macd: `${P.macdFast}/${P.macdSlow}/${P.macdSig}`, trigger: (P.triggerTf || 'm15').toUpperCase(), filter: (P.filterTf || []).map(x => x.toUpperCase()), win: P.patternWin || 3, adxMin: P.patternAdaptive ? (P.patternAdaptive.adxMin || 20) : null, riskAtr: P.riskAtr, exit: P.exit, h1: [], m15: [], dir: null, verdict: 'DATA KURANG', ready: false };
   const excluded = (P.excludeSymbols && P.excludeSymbols.includes(sym)) || (P.symbols && !P.symbols.includes(sym));
-  const h4 = vh && vh.length >= 8 ? core.resampleAlt(vh, 4) : [], m30 = v && v.length >= 4 ? core.resampleAlt(v, 2) : [];
-  const dataOk = !!(vh && vh.length >= 60 && v && v.length >= 60 && h4.length >= 35);
+  const needM5 = P.triggerTf === 'm5' || P.unit === 'm5' || P.crossGate === 'm5' || (P.filterTf || []).includes('m5');
+  const h4 = vh && vh.length >= 8 ? core.resampleAlt(vh, 4) : [], m30 = v && v.length >= 4 ? core.resampleAlt(v, 2) : [], m5 = v5 && v5.length >= 60 ? v5 : null;
+  const dataOk = !!(vh && vh.length >= 60 && v && v.length >= 60 && h4.length >= 35 && (!needM5 || m5));
   out.h1.push([`Simbol diizinkan${excluded ? ' (' + sym + ' dibuang dari varian ini)' : ''}`, !excluded, 1]);
-  out.h1.push([`Data cukup (M15 ${v ? v.length : 0}, H1 ${vh ? vh.length : 0}, H4 ${h4.length} candle)`, dataOk, 1]);
+  out.h1.push([`Data cukup (M15 ${v ? v.length : 0}, H1 ${vh ? vh.length : 0}, H4 ${h4.length}${needM5 ? ', M5 ' + (m5 ? m5.length : 0) : ''} candle)`, dataOk, 1]);
   if (!dataOk || excluded) { out.verdict = excluded ? 'SIMBOL DIBUANG' : 'DATA KURANG'; return out; }
-  const tb = tf => tfBarsOf(tf, v, vh, h4, m30), trigBars = tb(P.triggerTf || 'm15');
+  const tb = tf => tfBarsOf(tf, v, vh, h4, m30, m5), trigBars = tb(P.triggerTf || 'm15');
   const mNow = macdReg(trigBars, P.macdFast, P.macdSlow, P.macdSig), mPrev = macdReg(trigBars.slice(0, -1), P.macdFast, P.macdSlow, P.macdSig);
   if (!mNow) { out.verdict = 'DATA KURANG'; return out; }
   const dir = mNow.bull ? 'BUY' : 'SELL'; out.dir = dir;
@@ -532,7 +535,7 @@ function evalMacd(P, sym, v, vh, specs, cfg) {
   let trending = null, adxv = null;
   if (P.patternAdaptive) { const pa = P.patternAdaptive; adxv = adxOf(tb(pa.tf || 'h1').slice(0, -1), 14); trending = adxv != null && adxv >= (pa.adxMin || 20); out.adx = adxv != null ? +adxv.toFixed(1) : null;
     out.h1.push([`ADX H1 ${adxv != null ? adxv.toFixed(1) : '–'} ${trending ? '>=' : '<'} ${pa.adxMin || 20} (${trending ? 'tren kuat: MACD saja cukup' : 'ranging/lemah: WAJIB ada pola candlestick'})`, !!trending, 0]); }
-  const Aref = P.unit === 'h4' ? core.atr(h4) : P.unit === 'm30' ? core.atr(m30) : P.unit === 'm15' ? core.atr(v) : core.atr(vh), price = v[v.length - 1].c;
+  const Aref = P.unit === 'h4' ? core.atr(h4) : P.unit === 'm30' ? core.atr(m30) : P.unit === 'm5' ? core.atr(m5) : P.unit === 'm15' ? core.atr(v) : core.atr(vh), price = v[v.length - 1].c;
   const unit = (P.riskAtr || 1) * Aref, spr = specs ? sprOf(specs, sym) : null, cost = costOf(specs || [], sym, unit, cfg.costR != null ? cfg.costR : 0.1);
   const sprOk = !(spr && P.sprMaxR > 0 && spr / unit > P.sprMaxR), costOk = !(P.costMaxR > 0 && cost > P.costMaxR);
   out.h1.push([`Biaya spread ${cost}R${P.sprMaxR > 0 || P.costMaxR > 0 ? ' (batas ' + (P.costMaxR || P.sprMaxR) + 'R)' : ' (info, tanpa batas di varian ini)'}`, sprOk && costOk, (P.sprMaxR > 0 || P.costMaxR > 0) ? 1 : 0]);
@@ -552,14 +555,15 @@ function evalMacd(P, sym, v, vh, specs, cfg) {
   return out;
 }
 const liveCapable = id => !!(PROFILES[id] && STRAT[PROFILES[id].entry] && !PROFILES[id].noLive);
-function stepMacd(st, id, P, cfg, sym, g, v, specs, asset, vh = []) {
+function stepMacd(st, id, P, cfg, sym, g, v, specs, asset, vh = [], v5 = null) {
   if (P.symbols && !P.symbols.includes(sym)) return;
   if (P.excludeSymbols && P.excludeSymbols.includes(sym)) return;
   if (!vh || vh.length < 60 || v.length < 60) return;
+  if ((P.triggerTf === 'm5' || P.unit === 'm5' || P.crossGate === 'm5' || (P.filterTf || []).includes('m5')) && (!v5 || v5.length < 60)) return;
   const x = v[v.length - 1], lastT = x.t, price = x.c, key = id + '|' + sym, d = price > 1000 ? 2 : price > 100 ? 3 : 5;
   st.open[id] = st.open[id] || []; st.macdReg = st.macdReg || {};
   const h4 = core.resampleAlt(vh, 4); if (h4.length < 35) return;
-  const m30 = core.resampleAlt(v, 2);
+  const m30 = core.resampleAlt(v, 2), m5 = v5;
   for (const p of st.open[id].filter(o => o.s === sym)) {
     let res = null, px = null; const b = sgn(p.dir), news = v.filter(c => c.t > p.lastT), risk = Math.abs(p.entry - p.sl0);
     for (const c of news) {
@@ -576,13 +580,13 @@ function stepMacd(st, id, P, cfg, sym, g, v, specs, asset, vh = []) {
       if (P.timeStop && p.bars >= P.timeStop.bars && fav < P.timeStop.minR * risk) { res = 'TIMESTOP'; px = c.c; break; }
     }
     p.lastT = lastT;
-    if (!res && P.exit === 'macdx') { const m = macdReg(tfBarsOf(P.triggerTf, v, vh, h4, m30), P.macdFast, P.macdSlow, P.macdSig); if (m && ((b > 0 && !m.bull) || (b < 0 && m.bull))) { res = 'MACDX'; px = price; } }
-    else if (!res && P.exit === 'crossx') { const cx = crossReg(tfBarsOf(P.crossGate || P.triggerTf, v, vh, h4, m30), P.crossFast, P.crossSlow); if (cx && ((b > 0 && !cx.golden) || (b < 0 && cx.golden))) { res = 'CROSSX'; px = price; } }
+    if (!res && P.exit === 'macdx') { const m = macdReg(tfBarsOf(P.triggerTf, v, vh, h4, m30, m5), P.macdFast, P.macdSlow, P.macdSig); if (m && ((b > 0 && !m.bull) || (b < 0 && m.bull))) { res = 'MACDX'; px = price; } }
+    else if (!res && P.exit === 'crossx') { const cx = crossReg(tfBarsOf(P.crossGate || P.triggerTf, v, vh, h4, m30, m5), P.crossFast, P.crossSlow); if (cx && ((b > 0 && !cx.golden) || (b < 0 && cx.golden))) { res = 'CROSSX'; px = price; } }
     if (res) { const R = close(st, id, p, res, px, lastT, cfg.costR), t = st.trades[id][0]; ev(st, id, `${sym} ${p.dir} ditutup ${res} ${t.pct > 0 ? '+' : ''}${t.pct}% (${R > 0 ? '+' : ''}${R}R)`); }
   }
   if (st.open[id].some(o => o.s === sym)) return;
-  const mTrig = P.mode === 'golden' ? null : macdReg(tfBarsOf(P.triggerTf, v, vh, h4, m30), P.macdFast, P.macdSlow, P.macdSig);
-  const cxTrig = P.mode === 'golden' ? crossReg(tfBarsOf(P.triggerTf, v, vh, h4, m30), P.crossFast, P.crossSlow) : null;
+  const mTrig = P.mode === 'golden' ? null : macdReg(tfBarsOf(P.triggerTf, v, vh, h4, m30, m5), P.macdFast, P.macdSlow, P.macdSig);
+  const cxTrig = P.mode === 'golden' ? crossReg(tfBarsOf(P.triggerTf, v, vh, h4, m30, m5), P.crossFast, P.crossSlow) : null;
   const curBull = P.mode === 'golden' ? (cxTrig && cxTrig.golden) : (mTrig && mTrig.bull);
   if (curBull == null) return;
   const stateKey = key + '|' + P.triggerTf + '|' + P.mode;
@@ -591,16 +595,16 @@ function stepMacd(st, id, P, cfg, sym, g, v, specs, asset, vh = []) {
   if (prevBull === undefined || prevBull === curBull) return; // baru pertama kali dihitung, atau belum ada perubahan arah -> bukan sinyal baru
   const dir = curBull ? 'BUY' : 'SELL', why = m => ev(st, id, `${sym} ${dir} dilewati: ${m}`);
   for (const ftf of (P.filterTf || [])) {
-    const mf = macdReg(tfBarsOf(ftf, v, vh, h4, m30), P.macdFast, P.macdSlow, P.macdSig);
+    const mf = macdReg(tfBarsOf(ftf, v, vh, h4, m30, m5), P.macdFast, P.macdSlow, P.macdSig);
     if (!mf) { why(`data MACD ${ftf.toUpperCase()} belum cukup`); return; }
     if ((dir === 'BUY' && !mf.bull) || (dir === 'SELL' && mf.bull)) { why(`MACD ${ftf.toUpperCase()} belum searah (filter tren)`); return; }
   }
   if (P.crossGate) {
-    const cx = crossReg(tfBarsOf(P.crossGate, v, vh, h4, m30), P.crossFast, P.crossSlow);
+    const cx = crossReg(tfBarsOf(P.crossGate, v, vh, h4, m30, m5), P.crossFast, P.crossSlow);
     if (!cx) { why('data golden/death cross belum cukup'); return; }
     if ((dir === 'BUY' && !cx.golden) || (dir === 'SELL' && cx.golden)) { why(`belum ${dir === 'BUY' ? 'golden' : 'death'} cross di ${P.crossGate.toUpperCase()}`); return; }
   }
-  const Aref = P.unit === 'h4' ? core.atr(h4) : P.unit === 'm30' ? core.atr(m30) : P.unit === 'm15' ? core.atr(v) : core.atr(vh);
+  const Aref = P.unit === 'h4' ? core.atr(h4) : P.unit === 'm30' ? core.atr(m30) : P.unit === 'm5' ? core.atr(m5) : P.unit === 'm15' ? core.atr(v) : core.atr(vh);
   if (!(Aref > 0)) return;
   const unit = P.riskAtr * Aref, spr = sprOf(specs, sym);
   if (spr && P.sprMaxR > 0 && spr / unit > P.sprMaxR) { why('spread melebihi batas'); return; }
@@ -609,11 +613,13 @@ function stepMacd(st, id, P, cfg, sym, g, v, specs, asset, vh = []) {
   if (P.minM && !(mNow != null && mNow >= P.minM)) { why(`syarat M15 ${mNow}/7 di bawah ${P.minM}`); return; }
   if (P.hRange && !(hNow != null && hNow >= P.hRange[0] && hNow <= P.hRange[1])) { why(`syarat H1 ${hNow}/8 di luar ${P.hRange[0]}-${P.hRange[1]}`); return; }
   const cNow = costOf(specs, sym, unit, cfg.costR); if (P.costMaxR > 0 && cNow > P.costMaxR) { why(`biaya ${cNow}R melebihi batas ${P.costMaxR}R`); return; }
-  if (P.patternGate && !patternOk(tfBarsOf(P.triggerTf, v, vh, h4, m30), dir, P.patternWin || 3)) { why(`belum ada pola candlestick ${dir === 'BUY' ? 'bullish' : 'bearish'} di ${P.triggerTf.toUpperCase()} (filter tambahan)`); return; }
+  if (P.patternGate && !patternOk(tfBarsOf(P.triggerTf, v, vh, h4, m30, m5), dir, P.patternWin || 3)) { why(`belum ada pola candlestick ${dir === 'BUY' ? 'bullish' : 'bearish'} di ${P.triggerTf.toUpperCase()} (filter tambahan)`); return; }
   if (P.patternAdaptive) { // "profesional trader menyesuaikan kondisi": tren kuat (ADX tinggi) -> percaya MACD saja; ranging -> wajib pola candlestick
-    const padx = P.patternAdaptive, adxBars = tfBarsOf(padx.tf || 'h1', v, vh, h4, m30), adxv = adxOf(adxBars.slice(0, -1), 14), trending = adxv != null && adxv >= (padx.adxMin || 20);
-    if (!trending && !patternOk(tfBarsOf(P.triggerTf, v, vh, h4, m30), dir, P.patternWin || 3)) { why(`pasar ranging (ADX ${adxv != null ? adxv.toFixed(1) : '–'} < ${padx.adxMin || 20}) dan belum ada pola candlestick pendukung`); return; }
+    const padx = P.patternAdaptive, adxBars = tfBarsOf(padx.tf || 'h1', v, vh, h4, m30, m5), adxv = adxOf(adxBars.slice(0, -1), 14), trending = adxv != null && adxv >= (padx.adxMin || 20);
+    if (!trending && !patternOk(tfBarsOf(P.triggerTf, v, vh, h4, m30, m5), dir, P.patternWin || 3)) { why(`pasar ranging (ADX ${adxv != null ? adxv.toFixed(1) : '–'} < ${padx.adxMin || 20}) dan belum ada pola candlestick pendukung`); return; }
   }
+  if (P.h1OkRange && !(hNow != null && hNow >= P.h1OkRange[0] && hNow <= P.h1OkRange[1])) { why(`h1_ok ${hNow} di luar rentang ${P.h1OkRange[0]}-${P.h1OkRange[1]} (filter perbaikan WR)`); return; }
+  if (P.m15OkRange && !(mNow != null && mNow >= P.m15OkRange[0] && mNow <= P.m15OkRange[1])) { why(`m15_ok ${mNow} di luar rentang ${P.m15OkRange[0]}-${P.m15OkRange[1]} (filter perbaikan WR)`); return; }
   const buy = dir === 'BUY', sl0 = +(buy ? price - unit : price + unit).toFixed(d), tp0 = P.tpR > 0 ? +(buy ? price + P.tpR * unit : price - P.tpR * unit).toFixed(d) : null;
   st.open[id].push({ s: sym, a: asset, dir, entry: price, sl: sl0, sl0, tp: tp0, tOpen: Date.now(), t0: lastT, lastT, bars: 0, cost: costOf(specs, sym, unit, cfg.costR), hOk: g.h ? g.h.ok : null, mOk: g.m ? g.m.ok : null, be: false, atr: Aref, hard: true, sig: P.mode === 'golden' ? (buy ? 'golden-cross' : 'death-cross') : 'macd-cross' });
   ev(st, id, `${sym} ${dir} masuk (${P.mode === 'golden' ? (buy ? 'GOLDEN CROSS' : 'DEATH CROSS') : 'MACD cross'} ${P.triggerTf.toUpperCase()}) @${price} SL ${sl0}${tp0 != null ? ' TP ' + tp0 : ''}`);
@@ -691,7 +697,11 @@ const defaultLoader = async (store, sym, tcfg, labCfg = {}) => {
     const e = new Error('dilewati: data Exness belum siap (' + ((await core.sourceWhy(sym, ivs)) || 'tidak diketahui') + ')'); e.skip = true; throw e;
   }
   const v = (await core.candles(sym, tcfg.ltf, 100, 50000, src)).slice(0, -1), vh = await tower.htfData(store, sym, tcfg.htf, src);
-  return { v, vh, src };
+  // M5 asli hanya diambil kalau ada varian aktif yang memang memakai M5 (hindari panggilan API tambahan untuk yang tidak perlu)
+  const needM5 = Object.values(labCfg.profiles || {}).some(p => p && p.on && (['triggerTf', 'unit', 'crossGate'].some(k => p[k] === 'm5') || (Array.isArray(p.filterTf) && p.filterTf.includes('m5'))));
+  let v5 = null;
+  if (needM5) { try { v5 = (await core.candles(sym, '5min', 100, 50000, src)).slice(0, -1); } catch (e) { v5 = null; } }
+  return { v, vh, v5, src };
 };
 async function runLab(store, tstore, mt5, manual, loader = defaultLoader, accCtx) {
   const lk = await store.get('run_lock', { type: 'json' }).catch(() => null);
@@ -735,7 +745,7 @@ async function runLab(store, tstore, mt5, manual, loader = defaultLoader, accCtx
       const sym = it.s, asset = tower.assetOf(sym, it.a);
       if (!tower.marketOpen(asset)) continue;
       try {
-        const { v, vh, src } = await loader(tstore, sym, tcfg, cfg), lastT = v[v.length - 1].t;
+        const { v, vh, v5, src } = await loader(tstore, sym, tcfg, cfg), lastT = v[v.length - 1].t;
         if ((st.last[sym] || {}).t === lastT) continue; // belum ada candle M15 baru
         const g = core.god(vh, v, tcfg.rr, { h: tcfg.htf, l: tcfg.ltf, m15Min: 1 });
         for (const [id, P] of Object.entries(cfg.profiles)) {
@@ -744,7 +754,7 @@ async function runLab(store, tstore, mt5, manual, loader = defaultLoader, accCtx
           if (!STRAT[P.entry]) { stepProfile(st, id, P, cfg, sym, g, v, specs, asset, vh); continue; }
           const stepFn = STRAT[P.entry];
           const before = isLive ? livelab.snap(st, id, sym) : null, t0 = isLive ? (st.trades[id] || [])[0] : null;
-          stepFn(st, id, P, cfg, sym, g, v, specs, asset, vh);
+          stepFn(st, id, P, cfg, sym, g, v, specs, asset, vh, v5);
           if (isLive) {
             const after = livelab.snap(st, id, sym), openPos = (st.open[id] || []).find(o => o.s === sym), tradeNew = (st.trades[id] || [])[0] !== t0 ? (st.trades[id] || [])[0] : null;
             for (const t of targets.filter(x => x.L.id === id)) {

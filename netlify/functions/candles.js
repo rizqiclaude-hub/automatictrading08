@@ -16,7 +16,7 @@ exports.handler = async e => {
       const vhd = await candles(s, htf, 200, ttlOf(htf), src).catch(e => { it.godError = e.message; return null; });
       try { if (vhd) it.god = god(vhd, v.slice(0, -1), rr, { h: htf, l: ltf, m15Min: parseInt(q.m15) || 6 }); } catch (x) { it.godError = x.message; }
       // TIGA ACUAN: H4 = tren, H1 = sinyal siap, M15 = pemicu entry (God 62 di masing-masing timeframe)
-      try { const v1 = htf === '1h' ? vhd : await candles(s, '1h', 200, ttlOf('1h'), src); if (v1) { it.mtf = mtfSummary(v1, v.slice(0, -1)); try { it.mp = lab.evalMacd(lab.PROFILES[mvId], s, v.slice(0, -1), v1, null, { costR: 0.1 }); it.mp.id = mvId; } catch (x) { it.mpError = x.message; } } } catch (x) { /* tanpa 3 acuan */ }
+      try { const v1 = htf === '1h' ? vhd : await candles(s, '1h', 200, ttlOf('1h'), src); if (v1) { it.mtf = mtfSummary(v1, v.slice(0, -1)); try { const mvP = lab.PROFILES[mvId], needM5 = mvP && (mvP.triggerTf === 'm5' || mvP.unit === 'm5' || mvP.crossGate === 'm5' || (mvP.filterTf || []).includes('m5')), v5 = needM5 ? await candles(s, '5min', 100, 50000, src).catch(() => null) : null; it.mp = lab.evalMacd(mvP, s, v.slice(0, -1), v1, null, { costR: 0.1 }, v5); it.mp.id = mvId; } catch (x) { it.mpError = x.message; } } } catch (x) { /* tanpa 3 acuan */ }
       return it;
     } catch (err) { const why = await sourceWhy(s, [ltf, htf]).catch(() => null); return { symbol: s, error: err.message + (why ? ' · Exness tidak dipakai karena: ' + why : '') }; }
   }));
